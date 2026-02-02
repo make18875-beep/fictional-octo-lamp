@@ -1,0 +1,83 @@
+const express = require('express');
+const mongoose = require('mongoose');
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcrypt');
+const cors = require('cors');
+const rateLimit = require('express-rate-limit');
+const axios = require('axios');
+
+const app = express();
+app.use(express.json());
+app.use(cors());
+
+app.use(rateLimit({ windowMs: 15*60*1000, max: 100 }));
+
+mongoose.connect('YOUR_MONGODB_URL');
+
+const User = mongoose.model('User', {
+  email: String,
+  password: String
+});
+
+const Listing = mongoose.model('Listing', {
+  title: String,
+  price: String,
+  location: String,
+  image: String,
+  description: String
+});
+
+const JWT_SECRET = 'YOUR_SECRET_KEY';
+const RECAPTCHA_SECRET = 'YOUR_RECAPTCHA_SECRET';
+
+// ===== Middleware Auth =====
+function auth(req,res,next){
+  const token = req.headers.authorization?.split(' ')[1];
+  if(!token) return res.status(401).send({message:'No token'});
+  try{
+    const decoded = jwt.verify(token, JWT_SECRET);
+    req.user = decoded;
+    next();
+  }catch{
+    res.status(401).send({message:'Invalid token'});
+  }
+}
+
+// ===== Register =====
+app.post('/register', async (req,res)=>{
+  const hash = await bcrypt.hash(req.body.password,10);
+  await User.create({ email:req.body.email, password:hash });
+  res.send({message:'Registered'});
+});
+
+// ===== Login =====
+app.post('/login', async (req,res)=>{
+  const user = await User.findOne({email:req.body.email});
+  if(!user) return res.send({message:'User not found'});
+  const ok = await bcrypt.compare(req.body.password,user.password);
+  if(!ok) return res.send({message:'Wrong password'});
+  const token = jwt.sign({id:user._id}, JWT_SECRET);
+  res.send({token});
+});
+
+// ===== Verify reCAPTCHA =====
+async function verifyCaptcha(token){
+  const res = await axios.post(`https://www.google.com/recaptcha/api/siteverify?secret=${RECAPTCHA_SECRET}&response=${token}`);
+  return res.data.success;
+}
+
+// ===== Add Listing =====
+app.post('/add-listing', auth, async (req,res)=>{
+  const ok = await verifyCaptcha(req.body.recaptchaToken);
+  if(!ok) return res.send({message:'Bot detected'});
+  await Listing.create(req.body);
+  res.send({success:true});
+});
+
+// ===== Get Listings =====
+app.get('/listings', async (req,res)=>{
+  const data = await Listing.find();
+  res.send(data);
+});
+
+app.listen(5000, ()=>console.log('Server running'));
